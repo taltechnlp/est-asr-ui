@@ -22,6 +22,17 @@ module.exports = {
       env: {
         ASR_WATCHDOG_PM2: '/usr/local/bin/pm2'
       }
+    },
+    {
+      name: 'simul-mt',
+      script: 'simul-mt/server.ts',
+      interpreter: '/home/aiolev/.bun/bin/bun',
+      cwd: '/home/aiolev/est-asr-ui',
+      restart_delay: 5000,
+      env: {
+        SIMUL_MT_PORT: '5190',
+        SIMUL_MT_IDLE_S: '600'
+      }
     }
   ]
 };
