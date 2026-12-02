@@ -17,6 +17,8 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=24G
 #SBATCH --time=7-00:00:00
+# The epilog writes slurm-<jobid>.stat into the WorkDir; keep those out of the checkout
+#SBATCH --chdir=/slurm-share/aivo/simul-mt/logs
 #SBATCH --output=/slurm-share/aivo/simul-mt/logs/simul-mt_%j.out
 #SBATCH --error=/slurm-share/aivo/simul-mt/logs/simul-mt_%j.out
 
