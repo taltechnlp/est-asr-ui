@@ -639,7 +639,8 @@ function errorResponse(err: unknown) {
 			: e.status === 401
 				? { 'WWW-Authenticate': 'Bearer' }
 				: {};
-	return json(e.status, { error: e.code, message: e.message, gpu: gpu.state }, headers);
+	const body = { error: e.code, message: e.message, ...(e.status === 503 && { gpu: gpu.state }) };
+	return json(e.status, body, headers);
 }
 
 function status() {
