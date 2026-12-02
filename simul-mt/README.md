@@ -1,6 +1,6 @@
 # simul-mt: simultaneous translation API
 
-Public API at `https://tekstiks.ee/translate/v1/` for
+Key-protected public API at `https://tekstiks.ee/translate/v1/` for
 [TalTechNLP/Hunyuan-MT-7B-simul-et-en-ru-uk](https://huggingface.co/TalTechNLP/Hunyuan-MT-7B-simul-et-en-ru-uk-GGUF)
 (Q4_K GGUF). The API itself is documented in [API.md](API.md), which the service also
 serves at `GET /translate/v1/`.
@@ -16,6 +16,17 @@ serves at `GET /translate/v1/`.
 - `/slurm-share/aivo/simul-mt/`: the api key, job logs, and `llama.cpp-1e9d771/`, a pinned copy
   of `/slurm-share/aivo/llama.cpp/build_cuda/bin` (CUDA 12.2 from the `cuda-build` conda env).
 - Model: `/slurm-share/aivo/models/simul-mt/Hunyuan-MT-7B-simul-et-en-ru-uk-Q4_K.gguf`.
+
+## API keys
+
+Clients authenticate with keys listed in `~aiolev/simul-mt-keys` on tekst-front (mode 600,
+`SIMUL_MT_KEYS_FILE` to move it), one `<key> <client name>` per line, `#` for comments. The
+server re-reads the file within 5 s of a change, so adding or revoking a client needs no
+restart. A missing or empty file rejects everyone. Stream logs name the client. New key:
+`echo "smt-$(openssl rand -hex 24) <client name>" >> ~/simul-mt-keys`.
+
+nginx logs `/translate/` requests without query strings (`log_format simul_mt`), because
+browser WebSockets pass the key as `?api_key=`.
 
 ## GPU lifecycle
 

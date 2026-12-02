@@ -5,7 +5,8 @@
 // The model runs on a GPU node in Slurm job `simul-mt` (simul_mt.sbatch). The job is
 // submitted when a request needs it and scancelled after SIMUL_MT_IDLE_S without
 // translation traffic, so the GPU is only held while the API is in use.
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
 import process from 'node:process';
 
 const env = process.env;
@@ -25,6 +26,8 @@ const STREAM_WAIT_S = Number(env.SIMUL_MT_STREAM_WAIT_S || 300);
 // A running job whose llama-server is not healthy for this long is cancelled
 const STARTUP_TIMEOUT_S = Number(env.SIMUL_MT_STARTUP_TIMEOUT_S || 300);
 const MAX_SESSIONS = Number(env.SIMUL_MT_MAX_SESSIONS || 200);
+// Client API keys, one `<key> <client name>` per line; re-read when the file changes
+const KEYS_FILE = env.SIMUL_MT_KEYS_FILE || `${env.HOME}/simul-mt-keys`;
 
 // The setup of the EACL 2026 demo: 5-word chunks, the last 10 chunk/translation turns
 const DEFAULT_CHUNK_WORDS = 5;
@@ -409,6 +412,7 @@ type Session = {
 	chunks: number;
 	latencyMs: number;
 	openedAt: number;
+	client: string;
 };
 
 type Socket = import('bun').ServerWebSocket<Session>;
@@ -568,8 +572,59 @@ const API_DOCS = readFileSync(new URL('./API.md', import.meta.url), 'utf8');
 const CORS = {
 	'Access-Control-Allow-Origin': '*',
 	'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-	'Access-Control-Allow-Headers': 'Content-Type'
+	'Access-Control-Allow-Headers': 'Authorization, Content-Type'
 };
+
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+
+// Maps key hashes to client names. A missing or empty file lets nobody in.
+class ClientKeys {
+	private byHash = new Map<string, string>();
+	private mtime = -1;
+	private checkedAt = 0;
+
+	lookup(key: string): string | null {
+		if (Date.now() - this.checkedAt > 5000) this.reload();
+		return this.byHash.get(sha256(key)) ?? null;
+	}
+
+	private reload() {
+		this.checkedAt = Date.now();
+		let mtime = 0;
+		try {
+			mtime = statSync(KEYS_FILE).mtimeMs;
+		} catch {
+			// no file: no keys
+		}
+		if (mtime === this.mtime) return;
+		this.mtime = mtime;
+		const byHash = new Map<string, string>();
+		const lines = mtime ? readFileSync(KEYS_FILE, 'utf8').split('\n') : [];
+		for (const line of lines) {
+			const [key, ...name] = line.replace(/#.*/, '').trim().split(/\s+/);
+			if (key) byHash.set(sha256(key), name.join(' ') || 'unnamed');
+		}
+		this.byHash = byHash;
+		log(`loaded ${byHash.size} client keys from ${KEYS_FILE}`);
+	}
+}
+
+const clientKeys = new ClientKeys();
+
+// Browsers cannot set headers on a WebSocket, so the key may also come as ?api_key=
+function authorize(req: Request, url: URL): string {
+	const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.get('authorization') ?? '')?.[1];
+	const key = bearer ?? url.searchParams.get('api_key') ?? '';
+	const client = key ? clientKeys.lookup(key) : null;
+	if (!client) {
+		throw new ApiError(
+			401,
+			'unauthorized',
+			'A valid API key is required: Authorization: Bearer <key>'
+		);
+	}
+	return client;
+}
 
 function json(status: number, body: object, headers: Record<string, string> = {}) {
 	return Response.json(body, { status, headers: { ...CORS, ...headers } });
@@ -578,7 +633,12 @@ function json(status: number, body: object, headers: Record<string, string> = {}
 function errorResponse(err: unknown) {
 	const e = err instanceof ApiError ? err : new ApiError(500, 'internal', 'Internal error');
 	if (!(err instanceof ApiError)) log('request failed:', err);
-	const headers: Record<string, string> = e.status === 503 ? { 'Retry-After': '15' } : {};
+	const headers: Record<string, string> =
+		e.status === 503
+			? { 'Retry-After': '15' }
+			: e.status === 401
+				? { 'WWW-Authenticate': 'Bearer' }
+				: {};
 	return json(e.status, { error: e.code, message: e.message, gpu: gpu.state }, headers);
 }
 
@@ -648,6 +708,13 @@ const server = Bun.serve<Session, object>({
 		const path = url.pathname.replace(/\/+$/, '') || '/';
 		try {
 			if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+			if (path === '/healthz') return json(200, { ok: true });
+			if ((path === '/v1' || path === '/') && req.method === 'GET') {
+				return new Response(API_DOCS, {
+					headers: { ...CORS, 'Content-Type': 'text/markdown; charset=utf-8' }
+				});
+			}
+			const client = authorize(req, url);
 			if (path === '/v1/stream') {
 				if (sockets.size >= MAX_SESSIONS) {
 					throw new ApiError(503, 'too_many_streams', 'Too many open streams, try again later');
@@ -666,7 +733,8 @@ const server = Bun.serve<Session, object>({
 					epoch: 0,
 					chunks: 0,
 					latencyMs: 0,
-					openedAt: Date.now()
+					openedAt: Date.now(),
+					client
 				};
 				if (server.upgrade(req, { data })) return undefined;
 				throw new ApiError(426, 'websocket_required', 'Connect with a WebSocket client');
@@ -676,12 +744,6 @@ const server = Bun.serve<Session, object>({
 			if (path === '/v1/warmup' && req.method === 'POST') {
 				gpu.ready(STREAM_WAIT_S).catch(() => {});
 				return json(202, status());
-			}
-			if (path === '/healthz') return json(200, { ok: true });
-			if ((path === '/v1' || path === '/') && req.method === 'GET') {
-				return new Response(API_DOCS, {
-					headers: { ...CORS, 'Content-Type': 'text/markdown; charset=utf-8' }
-				});
 			}
 			throw new ApiError(404, 'not_found', 'See https://tekstiks.ee/translate/v1/ for the API');
 		} catch (err) {
@@ -694,7 +756,7 @@ const server = Bun.serve<Session, object>({
 		sendPings: true,
 		open(ws) {
 			sockets.add(ws);
-			log(`session ${ws.data.id} opened (${sockets.size} open)`);
+			log(`session ${ws.data.id} opened by ${ws.data.client} (${sockets.size} open)`);
 		},
 		message(ws, raw) {
 			handleMessage(ws, raw);
