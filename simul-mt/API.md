@@ -75,7 +75,7 @@ curl -s https://tekstiks.ee/translate/v1/chunk -H 'Content-Type: application/jso
   "history": [{"source": "Tere tulemast kuulama mu", "translation": "Welcome to listen"},
               {"source": "ettekannet.", "translation": "to my presentation."}]
 }'
-# {"source":"Täna tahaksin ma","translation":"Today I"}
+# {"source":"Täna tahaksin ma","translation":"Today, I"}
 ```
 
 `text` can have up to 60 words. If the model is not ready within 90 seconds the answer is
